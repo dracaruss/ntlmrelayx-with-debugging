@@ -292,7 +292,7 @@ class SMBRelayServer(Thread):
                # AUTH packet
                print("[DIAG] Taking ASN1_SUPPORTED_MECH (NegTokenResp) branch", flush=True)
                blob = SPNEGO_NegTokenResp(securityBlob)
-               if blob.isNegoExSelected():
+               if hasattr(blob, 'isNegoExSelected') and blob.isNegoExSelected():
                    LOG.info("(SMB): NEGOEX selected by client %s, currently not supported for relay" % connData['ClientIP'])
                    respSMBCommand['SecurityBufferOffset'] = 0x48
                    respSMBCommand['SecurityBufferLength'] = 0
