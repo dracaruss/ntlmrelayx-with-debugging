@@ -24,6 +24,7 @@ from impacket.examples.ntlmrelayx.utils.targetsutils import TargetsProcessor
 from impacket.smbserver import decodeSMBString, encodeSMBString
 from impacket.smb3structs import SMB2Error
 from impacket.examples.ntlmrelayx.utils import relaytrace as rt
+print("[DIAG] PATCHED smbrelayserver.py LOADED", flush=True)
 
 # --- version-proof timestamp helper ---
 # v0.14.0-dev renamed smb.POSIXtoFT() to wintime.posix_to_filetime().
@@ -229,12 +230,14 @@ class SMBRelayServer(Thread):
 
 
     def SmbSessionSetup(self, connId, smbServer, recvPacket):
+        print("[DIAG] SmbSessionSetup CALLED", flush=True)
         connData = smbServer.getConnectionData(connId, checkStatus = False)
 
         #############################################################
         # SMBRelay
         # Are we ready to relay or should we just do local auth?
         if not self.config.disableMulti and (('relayToHost' not in connData) or not connData['relayToHost']):
+            print("[DIAG] Falling back to LOCAL auth (not relaying)", flush=True)
             # Just call the original SessionSetup
             respCommands, respPackets, errorCode = self.origSmbSessionSetup(connId, smbServer, recvPacket)
             # We remove the Guest flag
@@ -243,62 +246,76 @@ class SMBRelayServer(Thread):
             return respCommands, respPackets, errorCode
 
         # We have confirmed we want to relay to the target host.
-        respSMBCommand = smb3.SMB2SessionSetup_Response()
-        sessionSetupData = smb3.SMB2SessionSetup(recvPacket['Data'])
+        try:
+            respSMBCommand = smb3.SMB2SessionSetup_Response()
+            sessionSetupData = smb3.SMB2SessionSetup(recvPacket['Data'])
 
-        connData['Capabilities'] = sessionSetupData['Capabilities']
+            connData['Capabilities'] = sessionSetupData['Capabilities']
 
-        securityBlob = sessionSetupData['Buffer']
+            securityBlob = sessionSetupData['Buffer']
+            print(f"[DIAG] securityBlob first byte = 0x{securityBlob[0]:02x}, len = {len(securityBlob)}", flush=True)
 
-        rawNTLM = False
-        if struct.unpack('B',securityBlob[0:1])[0] == ASN1_AID:
-           # NEGOTIATE packet
-           blob =  SPNEGO_NegTokenInit(securityBlob)
-           token = blob['MechToken'] if 'MechToken' in blob.fields else b''
+            rawNTLM = False
+            if struct.unpack('B',securityBlob[0:1])[0] == ASN1_AID:
+               # NEGOTIATE packet
+               print("[DIAG] Taking ASN1_AID (NegTokenInit) branch", flush=True)
+               blob =  SPNEGO_NegTokenInit(securityBlob)
+               token = blob['MechToken'] if 'MechToken' in blob.fields else b''
 
-           mechTypes = blob['MechTypes'] if 'MechTypes' in blob.fields else []
-           negoexOffered = TypesMech['NEGOEX - SPNEGO Extended Negotiation Security Mechanism'] in mechTypes
-           if negoexOffered:
-               LOG.info("(SMB): NEGOEX authentication offered by client %s, currently not supported for relay" % connData['ClientIP'])
+               mechTypes = blob['MechTypes'] if 'MechTypes' in blob.fields else []
+               negoexOffered = TypesMech['NEGOEX - SPNEGO Extended Negotiation Security Mechanism'] in mechTypes
+               if negoexOffered:
+                   LOG.info("(SMB): NEGOEX authentication offered by client %s, currently not supported for relay" % connData['ClientIP'])
 
-           mechType = mechTypes[0] if mechTypes else None
-           ntlmMech = TypesMech['NTLMSSP - Microsoft NTLM Security Support Provider']
-           if mechType != ntlmMech:
-               if mechType in MechTypes:
-                   mechStr = MechTypes[mechType]
-               elif mechType is not None:
-                   mechStr = hexlify(mechType)
-               else:
-                   mechStr = 'none'
-               smbServer.log("Unsupported MechType '%s'" % mechStr, logging.DEBUG)
-               # Ask the client to continue using NTLM instead of attempting
-               # to parse an optimistic token for another mechanism as NTLM.
-               respToken = SPNEGO_NegTokenResp()
-               respToken['NegState'] = b'\x03'  # request-mic
-               respToken['SupportedMech'] = ntlmMech
-               respToken = respToken.getData()
-               respSMBCommand['SecurityBufferOffset'] = 0x48
-               respSMBCommand['SecurityBufferLength'] = len(respToken)
-               respSMBCommand['Buffer'] = respToken
-               return [respSMBCommand], None, STATUS_MORE_PROCESSING_REQUIRED
-        elif struct.unpack('B',securityBlob[0:1])[0] == ASN1_SUPPORTED_MECH:
-           # AUTH packet
-           blob = SPNEGO_NegTokenResp(securityBlob)
-           if blob.isNegoExSelected():
-               LOG.info("(SMB): NEGOEX selected by client %s, currently not supported for relay" % connData['ClientIP'])
-               respSMBCommand['SecurityBufferOffset'] = 0x48
-               respSMBCommand['SecurityBufferLength'] = 0
-               respSMBCommand['Buffer'] = b''
-               return [respSMBCommand], None, STATUS_ACCESS_DENIED
-           token = blob['ResponseToken']
-        else:
-           # No GSSAPI stuff, raw NTLMSSP
-           rawNTLM = True
-           token = securityBlob
+               mechType = mechTypes[0] if mechTypes else None
+               ntlmMech = TypesMech['NTLMSSP - Microsoft NTLM Security Support Provider']
+               if mechType != ntlmMech:
+                   print(f"[DIAG] mechType != ntlmMech, returning MORE_PROCESSING_REQUIRED", flush=True)
+                   if mechType in MechTypes:
+                       mechStr = MechTypes[mechType]
+                   elif mechType is not None:
+                       mechStr = hexlify(mechType)
+                   else:
+                       mechStr = 'none'
+                   smbServer.log("Unsupported MechType '%s'" % mechStr, logging.DEBUG)
+                   # Ask the client to continue using NTLM instead of attempting
+                   # to parse an optimistic token for another mechanism as NTLM.
+                   respToken = SPNEGO_NegTokenResp()
+                   respToken['NegState'] = b'\x03'  # request-mic
+                   respToken['SupportedMech'] = ntlmMech
+                   respToken = respToken.getData()
+                   respSMBCommand['SecurityBufferOffset'] = 0x48
+                   respSMBCommand['SecurityBufferLength'] = len(respToken)
+                   respSMBCommand['Buffer'] = respToken
+                   return [respSMBCommand], None, STATUS_MORE_PROCESSING_REQUIRED
+            elif struct.unpack('B',securityBlob[0:1])[0] == ASN1_SUPPORTED_MECH:
+               # AUTH packet
+               print("[DIAG] Taking ASN1_SUPPORTED_MECH (NegTokenResp) branch", flush=True)
+               blob = SPNEGO_NegTokenResp(securityBlob)
+               if hasattr(blob, 'isNegoExSelected') and blob.isNegoExSelected():
+                   LOG.info("(SMB): NEGOEX selected by client %s, currently not supported for relay" % connData['ClientIP'])
+                   respSMBCommand['SecurityBufferOffset'] = 0x48
+                   respSMBCommand['SecurityBufferLength'] = 0
+                   respSMBCommand['Buffer'] = b''
+                   return [respSMBCommand], None, STATUS_ACCESS_DENIED
+               token = blob['ResponseToken']
+            else:
+               # No GSSAPI stuff, raw NTLMSSP
+               print(f"[DIAG] Taking rawNTLM branch (first byte 0x{securityBlob[0]:02x})", flush=True)
+               rawNTLM = True
+               token = securityBlob
+
+            print(f"[DIAG] token len = {len(token)}, first 12 bytes = {token[:12]}", flush=True)
+        except Exception as e:
+            import traceback
+            print(f"[DIAG] EXCEPTION during blob parsing: {type(e).__name__}: {e}", flush=True)
+            traceback.print_exc()
+            raise
 
         # Here we only handle NTLMSSP, depending on what stage of the
         # authentication we are, we act on it
         messageType = struct.unpack('<L',token[len('NTLMSSP\x00'):len('NTLMSSP\x00')+4])[0]
+        print(f"[DIAG] messageType = 0x{messageType:02x}", flush=True)
 
         if messageType == 0x01:
             # NEGOTIATE_MESSAGE
@@ -618,7 +635,7 @@ class SMBRelayServer(Thread):
             if struct.unpack('B',sessionSetupData['SecurityBlob'][0:1])[0] != ASN1_AID:
                # If there no GSSAPI ID, it must be an AUTH packet
                blob = SPNEGO_NegTokenResp(sessionSetupData['SecurityBlob'])
-               if blob.isNegoExSelected():
+               if hasattr(blob, 'isNegoExSelected') and blob.isNegoExSelected():
                    LOG.info("(SMB): NEGOEX selected by client %s, currently not supported for relay" % connData['ClientIP'])
                    return [respSMBCommand], None, STATUS_ACCESS_DENIED
                token = blob['ResponseToken']
