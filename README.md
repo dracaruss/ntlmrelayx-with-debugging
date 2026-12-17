@@ -23,6 +23,8 @@ There are three files total. One is new, and two are patched copies of upstream 
 Copy the three files into your Impacket source tree, replacing the two existing files and adding the new one.
 
 ```
+python3 -c "import impacket; print(impacket.__file__)"
+ 
 cp relaytrace.py           /path/to/impacket/impacket/examples/ntlmrelayx/utils/relaytrace.py
 cp ldaprelayclient.py      /path/to/impacket/impacket/examples/ntlmrelayx/clients/ldaprelayclient.py
 cp smbrelayserver.py       /path/to/impacket/impacket/examples/ntlmrelayx/servers/smbrelayserver.py
